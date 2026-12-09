@@ -1,0 +1,9 @@
+{
+  "usd_uah": "NBU",
+  "iherb_currency": "USD",
+  "adjustment_pct": {"iHerb": 0, "ДСН": 0, "Atletikvit": 0},
+  "sources": [
+    {"name": "ДСН", "spreadsheet_id": "REPLACE_WITH_DSN_SPREADSHEET_ID", "gid": 0, "currency": "UAH", "kind": "dsn"},
+    {"name": "Atletikvit", "spreadsheet_id": "REPLACE_WITH_ATLETIKVIT_SPREADSHEET_ID", "gid": 0, "kind": "atletikvit", "price_column": "Ціна зі знижкою"}
+  ]
+}
