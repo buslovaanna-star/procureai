@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "archive_root": "./mail_archive",
+  "subject_contains": ["1С", "ProcureAI"],
+  "allowed_senders": [],
+  "poll_seconds": 60
+}

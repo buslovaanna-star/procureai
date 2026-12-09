@@ -450,6 +450,10 @@ def _allocate_once(
         candidates: list[dict] = []
         rejection_reasons: set[str] = set()
         for supplier in active_suppliers:
+            blocked_reason = line.get('supplier_exclusions', {}).get(supplier)
+            if blocked_reason:
+                rejection_reasons.add(blocked_reason)
+                continue
             config = configs[supplier]
             offer = price_maps.get(supplier, {}).get(sku)
             if not offer:
@@ -460,7 +464,9 @@ def _allocate_once(
                 continue
             landed = _landed_price(offer, config)
             lead_time = float(offer.get("lead_time_days") or config.lead_time_days)
-            margin = _margin_pct(line.get("sell_price"), landed)
+            # Historical margin + a supplier price is only an estimate of retail.
+            # A purchase margin gate requires an independently supplied retail price.
+            margin = _margin_pct(safe_number(line.get("actual_sell_price")), landed)
             moq = max(float(offer.get("min_order_qty") or 0), config.min_order_qty)
             if requested < moq:
                 rejection_reasons.add(f"кількість менша MOQ ({moq:g})")
@@ -512,6 +518,7 @@ def _allocate_once(
             orders[supplier].append(
                 {
                     "supplier": supplier,
+                    **{key: value for key, value in candidate['offer'].items() if key.startswith('promo_')},
                     "sku": sku,
                     "supplier_sku": candidate["offer"].get("supplier_sku", sku),
                     "barcode": candidate["offer"].get("barcode", ""),
@@ -566,6 +573,7 @@ def _allocate_secondary_first(
     orders = {config.name: [] for config in parsed_configs}
     secondary_spend = 0.0
     secondary_used: dict[str, float] = {}
+    unallocated = []
     max_lead = float(rules.get("max_lead_time_days", 0) or 0)
     min_margin = float(rules.get("min_purchase_margin_pct", 0) or 0)
 
@@ -577,6 +585,7 @@ def _allocate_secondary_first(
         value = round(quantity * landed_price, 2) if landed_price is not None else 0.0
         return {
             "supplier": supplier,
+            **{key: value for key, value in (offer or {}).items() if key.startswith('promo_')},
             "sku": clean_text(line.get("sku")),
             "supplier_sku": offer.get("supplier_sku", clean_text(line.get("sku"))) if offer else clean_text(line.get("sku")),
             "barcode": offer.get("barcode", "") if offer else "",
@@ -587,7 +596,7 @@ def _allocate_secondary_first(
             "order_value": value,
             "discount_pct": offer.get("discount_pct", 0) if offer else 0,
             "lead_time_days": float(offer.get("lead_time_days") or config.lead_time_days) if offer else config.lead_time_days,
-            "margin_pct": _margin_pct(line.get("sell_price"), landed_price) if landed_price is not None else None,
+            "margin_pct": _margin_pct(safe_number(line.get("actual_sell_price")), landed_price) if landed_price is not None else None,
             "days_left": line.get("days_left"),
             "price_known": price_known,
             "selection_reason": reason,
@@ -599,11 +608,12 @@ def _allocate_secondary_first(
         if not sku or requested <= 0:
             continue
         secondary_qty = 0
-        secondary_offer = price_maps.get(secondary.name, {}).get(sku) if secondary and allow_secondary else None
+        exclusions = line.get('supplier_exclusions', {})
+        secondary_offer = price_maps.get(secondary.name, {}).get(sku) if secondary and allow_secondary and not exclusions.get(secondary.name) else None
         if secondary_offer and secondary_offer.get("in_stock", False):
             landed = _landed_price(secondary_offer, secondary)
             lead_time = float(secondary_offer.get("lead_time_days") or secondary.lead_time_days)
-            margin = _margin_pct(line.get("sell_price"), landed)
+            margin = _margin_pct(safe_number(line.get("actual_sell_price")), landed)
             moq = max(float(secondary_offer.get("min_order_qty") or 0), secondary.min_order_qty)
             eligible = (not max_lead or lead_time <= max_lead) and (margin is None or margin >= min_margin)
             if eligible and requested >= moq:
@@ -626,6 +636,11 @@ def _allocate_secondary_first(
             secondary_used[sku] = secondary_used.get(sku, 0) + secondary_qty
 
         remainder = requested - secondary_qty
+        if remainder > 0 and exclusions.get(primary.name):
+            unallocated.append(dict(sku=sku, name=clean_text(line.get('name')),
+                                    requested_qty=requested, unallocated_qty=remainder,
+                                    days_left=line.get('days_left'), reason=exclusions[primary.name]))
+            continue
         if remainder > 0:
             primary_offer = price_maps.get(primary.name, {}).get(sku)
             reason = "Залишок після ДСН — замовити в iHerb"
@@ -653,7 +668,7 @@ def _allocate_secondary_first(
                 "order_value": round(sum(item["order_value"] for item in lines), 2),
                 "unknown_price_sku": sum(not item.get("price_known", True) for item in lines),
             }
-    return {"orders": orders, "unallocated": [], "summary": summary, "excluded_suppliers": []}
+    return {"orders": orders, "unallocated": unallocated, "summary": summary, "excluded_suppliers": []}
 
 
 def allocate_orders(
